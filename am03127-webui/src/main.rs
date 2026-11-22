@@ -15,14 +15,14 @@ const SCHEDULE_IDS: &str = "ABCDE";
 const TABS: [&str; 2] = ["Content", "Device"];
 
 /// Shared UI state: the notice bar, a counter that lists re-fetch on and, behind
-/// am03127-server, the selected panel.
+/// am03127-server, the selected panels.
 #[derive(Clone, Copy)]
 struct Ctx {
     notice: RwSignal<Option<Result<String, String>>>,
     refresh: RwSignal<u32>,
-    panel: RwSignal<Option<String>>,
-    /// Model of the selected panel; `None` is the standard panel.
-    model: RwSignal<Option<Model>>,
+    /// Selected panels with their model (`None` is the standard panel). The lists show the
+    /// first one, changes go to all. Empty when the UI is served by the panel itself.
+    selected: RwSignal<Vec<(String, Option<Model>)>>,
 }
 
 /// A panel as listed by am03127-server's `/api/panels`.
@@ -48,9 +48,25 @@ fn client_for(panel: Option<&str>) -> PanelClient {
     }
 }
 
-/// Client for the selected panel.
+/// Client for the first selected panel, the one the lists show.
 fn client() -> PanelClient {
-    client_for(expect_context::<Ctx>().panel.get_untracked().as_deref())
+    let selected = expect_context::<Ctx>().selected.get_untracked();
+    client_for(selected.first().map(|(name, _)| name.as_str()))
+}
+
+/// Names and clients of all selected panels, the ones changes go to.
+fn clients() -> Vec<(String, PanelClient)> {
+    let selected = expect_context::<Ctx>().selected.get_untracked();
+    if selected.is_empty() {
+        return vec![(String::new(), client_for(None))];
+    }
+    selected
+        .into_iter()
+        .map(|(name, _)| {
+            let client = client_for(Some(&name));
+            (name, client)
+        })
+        .collect()
 }
 
 /// The panels configured in am03127-server.
@@ -66,14 +82,40 @@ async fn fetch_panels() -> Result<Vec<PanelInfo>, String> {
     response.json().await.map_err(|e| e.to_string())
 }
 
-/// Runs an API call in the background, then shows `done` (or the error) and refreshes the lists.
-fn run(done: &'static str, call: impl Future<Output = Result<()>> + 'static) {
+/// Runs an API call on every selected panel in the background, then shows `done` (or the
+/// errors) and refreshes the lists.
+fn run<F: Future<Output = Result<()>> + 'static>(
+    done: &'static str,
+    call: impl Fn(PanelClient) -> F + 'static,
+) {
     let ctx = expect_context::<Ctx>();
+    let targets = clients();
     ctx.notice.set(Some(Ok("Working…".into())));
     spawn_local(async move {
-        match call.await {
-            Ok(()) => {
-                let notice = Some(Ok(done.to_string()));
+        let total = targets.len();
+        let mut failed = Vec::new();
+        // shortcut: one panel after the other, fine for a handful of panels.
+        for (name, client) in targets {
+            if let Err(err) = call(client).await {
+                failed.push(if total == 1 {
+                    err.to_string()
+                } else {
+                    format!("{name}: {err}")
+                });
+            }
+        }
+        let result = match failed.len() {
+            0 if total == 1 => Ok(done.to_string()),
+            0 => Ok(format!("{done} on {total} panels")),
+            n if total == 1 || n == total => Err(failed.join("; ")),
+            n => Err(format!(
+                "Failed on {n} of {total} panels: {}",
+                failed.join("; ")
+            )),
+        };
+        match result {
+            Ok(done) => {
+                let notice = Some(Ok(done));
                 ctx.notice.set(notice.clone());
                 ctx.refresh.update(|n| *n += 1);
                 // Hide the toast again unless a newer one replaced it meanwhile.
@@ -86,7 +128,7 @@ fn run(done: &'static str, call: impl Future<Output = Result<()>> + 'static) {
                     std::time::Duration::from_secs(3),
                 );
             }
-            Err(err) => ctx.notice.set(Some(Err(err.to_string()))),
+            Err(err) => ctx.notice.set(Some(Err(err))),
         }
     });
 }
@@ -282,16 +324,17 @@ fn PageRow(page: Option<Page>, #[prop(optional)] free: Vec<String>) -> impl Into
             WaitingTime::new(wait.get()),
         );
         let done = if is_new { "Page added" } else { "Page saved" };
-        let client = client();
-        run(done, async move { client.set_page(&page).await });
+        run(done, move |client| {
+            let page = page.clone();
+            async move { client.set_page(&page).await }
+        });
     };
     let cancel = move |_| {
         original.with_value(load);
         editing.set(false);
     };
     let delete = move |_| {
-        let client = client();
-        run("Page deleted", async move { client.delete_page(page_id).await })
+        run("Page deleted", move |client| async move { client.delete_page(page_id).await })
     };
 
     move || {
@@ -324,7 +367,10 @@ fn PageRow(page: Option<Page>, #[prop(optional)] free: Vec<String>) -> impl Into
                 <td>
                     <input type="text" placeholder="Message" bind:value=message />
                     {move || {
-                        let max = panel_width(expect_context::<Ctx>().model.get());
+                        // Narrowest selected panel.
+                        let selected = expect_context::<Ctx>().selected.get();
+                        let max = selected.iter().map(|(_, model)| panel_width(*model)).min()
+                            .unwrap_or(panel_width(None));
                         (text_width(&message.get()) > max).then(|| view! {
                             <small class="error">"Too wide for the panel ("{max}" px), cut off unless it scrolls"</small>
                         })
@@ -438,16 +484,17 @@ fn ScheduleRow(schedule: Option<Schedule>, #[prop(optional)] free: Vec<String>) 
         }
         let schedule = Schedule::new(id.get().chars().next().unwrap_or('A'), start, end, page_ids);
         let done = if is_new { "Schedule added" } else { "Schedule saved" };
-        let client = client();
-        run(done, async move { client.set_schedule(&schedule).await });
+        run(done, move |client| {
+            let schedule = schedule.clone();
+            async move { client.set_schedule(&schedule).await }
+        });
     };
     let cancel = move |_| {
         original.with_value(load);
         editing.set(false);
     };
     let delete = move |_| {
-        let client = client();
-        run("Schedule deleted", async move { client.delete_schedule(schedule_id).await })
+        run("Schedule deleted", move |client| async move { client.delete_schedule(schedule_id).await })
     };
 
     move || {
@@ -576,8 +623,7 @@ fn Device() -> impl IntoView {
     let file_name = RwSignal::new(None::<String>);
 
     let sync_clock = move |_| {
-        let client = client();
-        run("Clock set to this browser's time", async move {
+        run("Clock set to this browser's time", |client| async move {
             client.set_clock(&browser_now()?).await
         })
     };
@@ -587,19 +633,24 @@ fn Device() -> impl IntoView {
             expect_context::<Ctx>().notice.set(Some(Err("Choose a firmware file first".into())));
             return;
         };
-        let client = client();
-        run("Firmware uploaded, the panel is restarting", async move {
-            let buffer = JsFuture::from(selected.array_buffer())
-                .await
-                .map_err(|e| anyhow!("could not read file: {e:?}"))?;
-            client.update_firmware(&js_sys::Uint8Array::new(&buffer).to_vec()).await
+        run("Firmware uploaded, the panel is restarting", move |client| {
+            let selected = selected.clone();
+            async move {
+                let buffer = JsFuture::from(selected.array_buffer())
+                    .await
+                    .map_err(|e| anyhow!("could not read file: {e:?}"))?;
+                client.update_firmware(&js_sys::Uint8Array::new(&buffer).to_vec()).await
+            }
         });
     };
 
     let reset = move |_| {
-        if window().confirm_with_message("Delete all pages and schedules?").unwrap_or(false) {
-            let client = client();
-            run("All pages and schedules deleted", async move { client.reset().await });
+        let question = match clients().len() {
+            1 => "Delete all pages and schedules?".to_string(),
+            n => format!("Delete all pages and schedules on {n} panels?"),
+        };
+        if window().confirm_with_message(&question).unwrap_or(false) {
+            run("All pages and schedules deleted", |client| async move { client.reset().await });
         }
     };
 
@@ -677,6 +728,17 @@ fn Device() -> impl IntoView {
 #[cfg(feature = "server")]
 #[component]
 fn PanelBar(panels: Vec<PanelInfo>) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let visible: Vec<_> = panels
+        .iter()
+        .filter(|p| !p.hidden)
+        .map(|p| (p.name.clone(), p.model))
+        .collect();
+    let visible = StoredValue::new(visible);
+    let all_selected = move || {
+        let selected = ctx.selected.get();
+        visible.with_value(|v| v.iter().all(|(name, _)| selected.iter().any(|(n, _)| n == name)))
+    };
     let mut floors: Vec<(Option<String>, Vec<PanelInfo>)> = Vec::new();
     for panel in panels {
         match floors.iter_mut().find(|(floor, _)| *floor == panel.floor) {
@@ -685,17 +747,67 @@ fn PanelBar(panels: Vec<PanelInfo>) -> impl IntoView {
         }
     }
 
-    floors
+    let floors = floors
         .into_iter()
         .map(|(floor, panels)| {
+            let on_floor: Vec<_> = panels
+                .iter()
+                .filter(|p| !p.hidden)
+                .map(|p| (p.name.clone(), p.model))
+                .collect();
             view! {
-                {floor.map(|floor| view! { <h3 class="floor">{floor}</h3> })}
+                {floor.map(|floor| view! {
+                    <h3 class="floor">
+                        <button class="link" title="Select all visible panels on this floor"
+                            on:click=move |_| select(on_floor.clone())>{floor}</button>
+                    </h3>
+                })}
                 <div class="panels">
                     {panels.into_iter().map(|panel| view! { <PanelChip panel /> }).collect_view()}
                 </div>
             }
         })
-        .collect_view()
+        .collect_view();
+
+    view! {
+        <button
+            class="select-all"
+            on:click=move |_| {
+                if all_selected() {
+                    // Back to the panel shown in the lists; the selection is never empty.
+                    select(ctx.selected.get_untracked().into_iter().take(1).collect());
+                } else {
+                    select(visible.get_value());
+                }
+            }
+        >
+            {move || if all_selected() { "☐ Deselect all" } else { "☑ Select all panels" }}
+        </button>
+        {floors}
+        {move || {
+            let selected = ctx.selected.get();
+            (selected.len() > 1).then(|| {
+                let names: Vec<_> = selected.iter().map(|(name, _)| name.as_str()).collect();
+                view! {
+                    <p class="multi">
+                        "Showing "<strong>{names[0].to_string()}</strong>
+                        ", changes go to all "{names.len()}": "{names.join(", ")}
+                    </p>
+                }
+            })
+        }}
+    }
+}
+
+/// Makes `panels` the selection (ignored when empty) and reloads the lists.
+#[cfg(feature = "server")]
+fn select(panels: Vec<(String, Option<Model>)>) {
+    if panels.is_empty() {
+        return;
+    }
+    let ctx = expect_context::<Ctx>();
+    ctx.selected.set(panels);
+    ctx.refresh.update(|n| *n += 1);
 }
 
 /// One panel in the [`PanelBar`] with its online status and firmware version.
@@ -711,19 +823,44 @@ fn PanelChip(panel: PanelInfo) -> impl IntoView {
             async move { client.get_status().await.map_err(|e| e.to_string()) }
         }
     });
-    let (is_current, click) = (name.clone(), name);
     let model = panel.model;
+    let is_selected = {
+        let name = name.clone();
+        move || ctx.selected.with(|s| s.iter().any(|(n, _)| *n == name))
+    };
+    // Adds the panel to the selection or removes it (the last one stays selected).
+    let toggle = {
+        let name = name.clone();
+        move || {
+            let mut selected = ctx.selected.get_untracked();
+            match selected.iter().position(|(n, _)| *n == name) {
+                Some(i) => {
+                    selected.remove(i);
+                }
+                None => selected.push((name.clone(), model)),
+            }
+            select(selected);
+        }
+    };
+    let toggle_box = toggle.clone();
+    let is_active = is_selected.clone();
 
     view! {
         <div
             class="panel"
-            class:active=move || ctx.panel.get().as_deref() == Some(is_current.as_str())
-            on:click=move |_| {
-                ctx.panel.set(Some(click.clone()));
-                ctx.model.set(model);
-                ctx.refresh.update(|n| *n += 1);
+            class:active=is_active
+            on:click=move |ev: leptos::ev::MouseEvent| {
+                if ev.ctrl_key() || ev.meta_key() || ev.shift_key() {
+                    toggle();
+                } else {
+                    select(vec![(name.clone(), model)]);
+                }
             }
         >
+            <label class="pick" title="Edit together with the other selected panels"
+                on:click=|ev| ev.stop_propagation()>
+                <input type="checkbox" prop:checked=is_selected on:change=move |_| toggle_box() />
+            </label>
             <strong>
                 {panel.name}{panel.hidden.then_some(" (hidden)")}
                 {panel.model.map(|model| {
@@ -782,8 +919,7 @@ fn body() -> impl IntoView {
         let panels = fetch_panels().await?;
         let first = panels.iter().find(|p| !p.hidden).or(panels.first());
         let first = first.ok_or("panel-config.toml has no panels")?;
-        ctx.panel.set(Some(first.name.clone()));
-        ctx.model.set(first.model);
+        ctx.selected.set(vec![(first.name.clone(), first.model)]);
         Ok::<_, String>(panels)
     });
     view! {
@@ -821,8 +957,7 @@ fn App() -> impl IntoView {
     let ctx = Ctx {
         notice: RwSignal::new(None),
         refresh: RwSignal::new(0),
-        panel: RwSignal::new(None),
-        model: RwSignal::new(None),
+        selected: RwSignal::new(Vec::new()),
     };
     provide_context(ctx);
 

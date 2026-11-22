@@ -64,9 +64,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         kind, id = self.route()
-        if kind in store and store[kind].pop(id, None) is not None:
-            return self.reply(200)
-        self.reply(404)
+        if kind not in store:
+            return self.reply(404)
+        store[kind].pop(id, None)  # the firmware also answers 200 for a missing ID
+        self.reply(200)
 
     def do_PUT(self):
         if self.route()[0] != "ota":

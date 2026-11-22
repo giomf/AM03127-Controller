@@ -17,7 +17,13 @@
         h3.floor { margin: 16px 0 0; font-size: 0.9rem; opacity: 0.8; }
         .panel { display: flex; flex-direction: column; gap: 2px; min-width: 140px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
         .panel.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+        button.link { border: none; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted; }
+        .select-all { margin-top: 12px; border-color: var(--accent); color: var(--accent); }
+        .multi { margin: 12px 0 0; padding: 8px 12px; border: 1px solid var(--accent); border-radius: 8px; }
         .panel small { opacity: 0.8; }
+        .panel { position: relative; padding-right: 44px; }
+        .panel .pick { position: absolute; top: 0; right: 0; padding: 10px 12px; cursor: pointer; }
+        .panel .pick input { width: 20px; height: 20px; margin: 0; cursor: pointer; accent-color: var(--accent); }
         .dot.online { color: #16a34a; }
         .dot.offline { color: var(--danger); }
         nav { display: flex; gap: 4px; margin-top: 16px; border-bottom: 1px solid var(--line); }
