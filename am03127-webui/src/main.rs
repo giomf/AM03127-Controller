@@ -582,16 +582,22 @@ fn Schedules() -> impl IntoView {
 
 #[component]
 fn FormattingHelp() -> impl IntoView {
-    use am03127_commands::formatting::{Clock, ColumnStart, Font};
+    use am03127_commands::formatting::{Clock, Color, ColumnStart, Font};
     let tags = [
         (Font::Normal.to_string(), "Normal font (5x7)"),
         (Font::Bold.to_string(), "Bold font (6x7)"),
         (Font::Narrow.to_string(), "Narrow font (4x7)"),
-        (Font::Large.to_string(), "Large font (7x13), 16 px high panels only"),
-        (Font::Long.to_string(), "Long font (5x8), panels higher than 7 px only"),
+        (Color::BrightRed.to_string(), "Bright red"),
+        (Color::BrightGreen.to_string(), "Bright green"),
+        (Color::BrightOrange.to_string(), "Bright orange"),
+        (Color::InverseRed.to_string(), "Inverse red"),
+        (Color::InverseGreen.to_string(), "Inverse green"),
+        (Color::InverseOrange.to_string(), "Inverse orange"),
+        (Color::RedYellowGreen.to_string(), "Red/yellow/green"),
+        (Color::Rainbow.to_string(), "Rainbow"),
         (Clock::Date.to_string(), "Current date (DD/MM/YY)"),
         (Clock::Time.to_string(), "Current time (hh:mm)"),
-        (ColumnStart(0x10).to_string(), "Start text at column NN (hex), here column 16"),
+        (ColumnStart(0x10).to_string(), "Start text NN pixels from the left. NN is hexadecimal (00 to FF)"),
     ];
 
     view! {

@@ -33,6 +33,38 @@ impl Display for Font {
     }
 }
 
+/// Colors available for text on the LED panel
+///
+/// The color applies to all characters following the code.
+pub enum Color {
+    BrightRed,
+    BrightGreen,
+    BrightOrange,
+    InverseRed,
+    InverseGreen,
+    InverseOrange,
+    /// Mixed red, yellow and green
+    RedYellowGreen,
+    Rainbow,
+}
+
+impl Display for Color {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let command = match self {
+            Color::BrightRed => "<CC>",
+            Color::BrightGreen => "<CF>",
+            Color::BrightOrange => "<CI>",
+            Color::InverseRed => "<CL>",
+            Color::InverseGreen => "<CM>",
+            Color::InverseOrange => "<CN>",
+            Color::RedYellowGreen => "<CR>",
+            Color::Rainbow => "<CS>",
+        };
+
+        write!(f, "{command}")
+    }
+}
+
 /// Specifies the starting column for text on the LED panel
 ///
 /// This allows positioning text at a specific horizontal position.
