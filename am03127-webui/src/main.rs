@@ -342,7 +342,7 @@ fn PageRow(page: Option<Page>, #[prop(optional)] free: Vec<String>) -> impl Into
             return view! {
                 <tr>
                     <td>{page_id.to_string()}</td>
-                    <td>{message.get()}</td>
+                    <td style="white-space: pre-wrap">{message.get()}</td>
                     <td>{pretty(&leading.get())}</td>
                     <td>{pretty(&lagging.get())}</td>
                     <td>{pretty(&speed.get())}</td>
